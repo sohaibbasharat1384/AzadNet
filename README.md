@@ -2,7 +2,7 @@
 
 Independent Persian desktop VPN/proxy client for Windows x64 and Ubuntu/Debian
 amd64. Built with Electron and a pinned, patched Mihomo core. Current application
-version: **0.3.5** (local Windscribe account server selection and connection; a live Windows OpenVPN TCP HTTPS transfer was verified; published downloads below are 0.2.1).
+version: **0.3.6** (local Ubuntu TUN permission and independent server diagnostics update; published downloads below remain 0.2.1).
 
 [راهنمای فارسی](README.fa.md) · [تاریخچهٔ مراحل](CHANGELOG.fa.md) ·
 [Runtime resources](resources/README.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
@@ -330,7 +330,7 @@ GPL-3.0; third-party components retain their own licenses. See [LICENSE](LICENSE
 and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 
-## Server diagnostics (local update after 0.3.5)
+## Server diagnostics (0.3.6)
 
 Server sweeps run a separate, temporary Mihomo process with five loopback-only
 worker listeners. TUN, LAN sharing, the saved proxy/DNS ports and remote rule
@@ -348,3 +348,12 @@ location while preserving successful latency. IKEv2, Stealth and WStunnel are
 skipped by bulk tests because they require their separate connection runtime.
 Diagnostic configuration directories are private, removed after tests and
 cleaned on the next launch after an interrupted run.
+
+
+The 0.3.6 suite passed **128 tests**, with real local core/tunnel fixtures,
+including concurrent per-server diagnostic routing. Synthetic Electron UI checks
+verified country/city, bundled flags, search, compact layout and connection locks.
+Ubuntu install/upgrade authorization still needs a real Ubuntu runtime check;
+this build was produced and inspected on Windows. Android license/server
+compatibility findings and the bounded next experiment are in
+[docs/android-compatibility.md](docs/android-compatibility.md).

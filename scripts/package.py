@@ -34,7 +34,7 @@ def app_contents(target,linux=False):
     shutil.copytree(ROOT/'resources/custom-core',target/'core-source',dirs_exist_ok=True,ignore=shutil.ignore_patterns('mihomo-windows-amd64.exe','mihomo-linux-amd64'))
     source=target/'source'
     source.mkdir(exist_ok=True)
-    for name in ('desktop','scripts','tests'):
+    for name in ('desktop','scripts','tests','docs'):
         shutil.copytree(ROOT/name,source/name,dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
     for name in ('package.json','package-lock.json','README.md','README.fa.md','CHANGELOG.fa.md','THIRD_PARTY_NOTICES.md','LICENSE'):
         if(ROOT/name).exists():shutil.copy2(ROOT/name,source/name)
