@@ -2,7 +2,7 @@
 
 Independent Persian desktop VPN/proxy client for Windows x64 and Ubuntu/Debian
 amd64. Built with Electron and a pinned, patched Mihomo core. Current application
-version: **0.3.6** (local Ubuntu TUN permission and independent server diagnostics update; published downloads below remain 0.2.1).
+version: **0.3.7** (local fix for Debian package tar compatibility; published downloads below remain 0.2.1).
 
 [راهنمای فارسی](README.fa.md) · [تاریخچهٔ مراحل](CHANGELOG.fa.md) ·
 [Runtime resources](resources/README.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
@@ -357,3 +357,24 @@ Ubuntu install/upgrade authorization still needs a real Ubuntu runtime check;
 this build was produced and inspected on Windows. Android license/server
 compatibility findings and the bounded next experiment are in
 [docs/android-compatibility.md](docs/android-compatibility.md).
+
+
+### Debian archive compatibility (0.3.7)
+
+The 0.3.6 DEB failed during unpacking because Python's default PAX tar format
+emitted `x` extension headers for two long dependency license paths. General tar
+readers accepted the archive, so the earlier inventory audit missed dpkg's more
+restricted format. Version 0.3.7 explicitly writes GNU tar and validates the raw
+control/data header streams before emitting the DEB. Long license names and
+executable/setuid modes remain intact. Four Python packaging regression tests
+cover the original failure, long-name roundtrips, modes and truncation:
+
+```sh
+python3 -m unittest discover -s tests -p package_archive_test.py -v
+```
+
+This matches the [Debian binary package format](https://manpages.debian.org/unstable/dpkg-dev/deb.5.en.html).
+Actual installation still requires an Ubuntu check; the build host is Windows.
+Replace the failed package with `azadnet_0.3.7_amd64.deb` and run
+`sudo apt install ./azadnet_0.3.7_amd64.deb`. Do not purge the application or remove
+its profile directory to recover from this archive error.
