@@ -11,6 +11,8 @@ const {DEFAULT_SETTINGS,validateSettings,generateConfig}=require('./config.cjs')
 const {Controller}=require('./controller.cjs');
 const {downloadSpeed}=require('./diagnostics.cjs');
 const {locateServer}=require('./server-location.cjs');
+const {downloadSubscription,ANDROID_SOURCES}=require('./subscription-download.cjs');
+const {applyAdvanced,FRAGMENT_PRESETS}=require('./advanced.cjs');
 const {sharingInfo,sharingText}=require('./sharing.cjs');
 const {OfficialLicense}=require('./official-license.cjs');
 const {OfflineTransfer}=require('./offline-transfer.cjs');
@@ -19,22 +21,22 @@ const {WindscribeRuntime,protocolOf,isExternal}=require('./windscribe-runtime.cj
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function fingerprint(proxy){const order=v=>Array.isArray(v)?v.map(order):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).filter(k=>k!=='name').sort().map(k=>[k,order(v[k])])):v;return crypto.createHash('sha256').update(JSON.stringify(order(proxy))).digest('hex');}
 async function atomicJson(file,value){const text=JSON.stringify(value,null,2);if(Buffer.byteLength(text)>16*1024*1024)throw new Error('Saved state exceeds 16 MiB; import fewer profiles');const tmp=`${file}.${crypto.randomBytes(5).toString('hex')}.tmp`;await fs.writeFile(tmp,text,{mode:0o600});try{await fs.rename(tmp,file);}catch(e){await fs.rm(tmp,{force:true});throw e;}}
-function fetchSubscription(url,redirects=0){
+function fetchSubscription(url,redirects=0,{maxBytes=MAX_TEXT,timeoutMs=20000,allowedHosts}={}){
   return new Promise((resolve,reject)=>{
-    let u;try{u=new URL(url);}catch{reject(new Error('Invalid subscription URL'));return;}
-    if(u.protocol!=='https:'||u.username||u.password){reject(new Error('Subscriptions require HTTPS URLs without embedded credentials'));return;}
+    const started=Date.now();let u;try{u=new URL(url);}catch{reject(new Error('Invalid subscription URL'));return;}
+    if(u.protocol!=='https:'||u.username||u.password||(allowedHosts&&!allowedHosts.includes(u.hostname))){reject(new Error('Subscriptions require HTTPS URLs without embedded credentials'));return;}
     if(redirects>3){reject(new Error('Too many subscription redirects'));return;}
     const req=https.get(u,{headers:{'User-Agent':'AzadNet/1.0 Mihomo','Accept':'text/plain,application/yaml,application/json'}},res=>{
       if([301,302,303,307,308].includes(res.statusCode)){
         res.resume();clearTimeout(timer);let target;try{target=new URL(res.headers.location,u);}catch{reject(new Error('Invalid subscription redirect'));return;}
-        fetchSubscription(target.toString(),redirects+1).then(resolve,reject);return;
+        fetchSubscription(target.toString(),redirects+1,{maxBytes,timeoutMs:Math.max(1,timeoutMs-(Date.now()-started)),allowedHosts}).then(resolve,reject);return;
       }
       if(res.statusCode!==200){res.resume();clearTimeout(timer);reject(new Error(`Subscription returned HTTP ${res.statusCode}`));return;}
-      if(Number(res.headers['content-length'])>MAX_TEXT){res.destroy();clearTimeout(timer);reject(new Error('Subscription exceeds 8 MiB'));return;}
-      let bytes=0,chunks=[];res.on('data',b=>{bytes+=b.length;if(bytes>MAX_TEXT){res.destroy(new Error('Subscription exceeds 8 MiB'));return;}chunks.push(b);});
+      if(Number(res.headers['content-length'])>maxBytes){res.destroy();clearTimeout(timer);reject(new Error('Subscription response exceeds its size limit'));return;}
+      let bytes=0,chunks=[];res.on('data',b=>{bytes+=b.length;if(bytes>maxBytes){res.destroy(new Error('Subscription response exceeds its size limit'));return;}chunks.push(b);});
       res.on('error',e=>{clearTimeout(timer);reject(e);});res.on('end',()=>{clearTimeout(timer);resolve(Buffer.concat(chunks).toString('utf8'));});
     });
-    const timer=setTimeout(()=>req.destroy(new Error('Subscription download timed out')),20000);req.on('error',e=>{clearTimeout(timer);reject(e);});
+    const timer=setTimeout(()=>req.destroy(new Error('Subscription download timed out')),timeoutMs);req.on('error',e=>{clearTimeout(timer);reject(e);});
   });
 }
 async function checkPort(port){return new Promise((resolve,reject)=>{const s=net.createServer();s.unref();s.once('error',()=>reject(new Error(`Local port ${port} is already in use`)));s.listen(port,'127.0.0.1',()=>s.close(resolve));});}
@@ -62,7 +64,7 @@ class Service{
       if(!Array.isArray(saved.subscriptions)||saved.subscriptions.length>100)throw new Error('Invalid saved subscriptions');
       this.subscriptions=saved.subscriptions.filter(s=>s.source!=='windscribe-account').map(s=>{
         if(typeof s.id!=='string'||typeof s.name!=='string'||!Array.isArray(s.proxies)||s.proxies.length>10000)throw new Error('Invalid saved subscription');
-        if(s.url){const u=new URL(s.url);if(u.protocol!=='https:'||u.username||u.password)throw new Error('Invalid saved subscription URL');}
+        if(s.url){const u=new URL(s.url);if(u.protocol!=='https:'||u.username||u.password||(allowedHosts&&!allowedHosts.includes(u.hostname)))throw new Error('Invalid saved subscription URL');}
         return {...s,proxies:s.proxies.map((p,i)=>validateProxy(p,i+1))};
       });
       this.selectedServer=typeof saved.selectedServer==='string'?saved.selectedServer:null;
@@ -218,7 +220,7 @@ class Service{
     }finally{this.sharingUpdating=false;this.publish();}
   }
   async saveSettings(patch){this.requireIdle();this.busy=true;try{this.settings=validateSettings(patch,this.settings);await this.persist();this.publish();return this.getState();}finally{this.busy=false;}}
-  async storeImport(text,name,url,existing,source){
+  async storeImport(text,name,url,existing,source,android){
     if(!existing&&this.subscriptions.length>=100)throw new Error('At most 100 subscriptions are supported');
     if(typeof name!=='string'||!name.trim()||name.length>180)throw new Error('Invalid subscription name');
     const {proxies,warnings}=parseSubscription(text),others=this.subscriptions.filter(s=>s.id!==existing?.id).flatMap(s=>s.proxies),used=new Set(['AZADNET','DIRECT','REJECT','GLOBAL',...others.map(p=>p.name)]),renames=new Map();
@@ -226,7 +228,7 @@ class Service{
     const previous=new Map((existing?.proxies||[]).map(p=>[fingerprint(p),p.name]));
     for(const p of proxies){const original=p.name,preferred=previous.get(fingerprint(p))||original;let unique=preferred;for(let n=2;used.has(unique);n++)unique=`${preferred} (${n})`;p.name=unique;used.add(unique);if(!renames.has(original))renames.set(original,unique);}
     for(const p of proxies)if(p['dialer-proxy']&&renames.has(p['dialer-proxy']))p['dialer-proxy']=renames.get(p['dialer-proxy']);
-    const s={id:existing?.id||crypto.randomUUID(),name:name.trim(),proxies,updatedAt:new Date().toISOString(),...(url?{url}:{}),...((source||existing?.source)?{source:source||existing.source}:{})};
+    const s={id:existing?.id||crypto.randomUUID(),name:name.trim(),proxies,...(android||existing?.android?{android:android||existing.android}:{}),updatedAt:new Date().toISOString(),...(url?{url}:{}),...((source||existing?.source)?{source:source||existing.source}:{})};
     if(existing)this.subscriptions[this.subscriptions.findIndex(p=>p.id===existing.id)]=s;else this.subscriptions.push(s);
     if(!this.proxyList().some(p=>p.name===this.selectedServer))this.selectedServer=proxies[0].name;
     await this.persist();this.publish();return {id:s.id,count:proxies.length,warnings};
@@ -236,11 +238,24 @@ class Service{
   }
   async importUrl(url,name='Subscription'){
     this.requireIdle();if(typeof url!=='string'||url.length>4096)throw new Error('Invalid subscription URL');
-    this.busy=true;try{this.log('Downloading subscription over HTTPS…');const text=await this.fetchText(url);return await this.storeImport(text,name,url);}finally{this.busy=false;}
+    this.busy=true;try{this.log('Downloading subscription over HTTPS…');const downloaded=await downloadSubscription(url,this.fetchText);const result=await this.storeImport(downloaded.text,name,url);result.warnings.push(...downloaded.warnings);return result;}finally{this.busy=false;}
+  }
+  async importAndroidSource(id,{fragments=true}={}){
+    this.requireIdle();const source=Object.hasOwn(ANDROID_SOURCES,id)&&ANDROID_SOURCES[id];
+    if(!source||typeof fragments!=='boolean')throw Error('Invalid Android source');
+    if(fragments&&!this.fragmentsSupported)throw Error('برای Fragment اندروید، هستهٔ سفارشی سازگار لازم است.');
+    this.busy=true;this.publish();
+    try{
+      const downloaded=await downloadSubscription(source.url,this.fetchText);
+      const parsed=parseSubscription(downloaded.text);
+      const proxies=fragments?applyAdvanced({proxies:parsed.proxies},{fragmentsEnabled:true,fragmentJson:JSON.stringify(FRAGMENT_PRESETS[0])},{fragmentsSupported:true}).proxies:parsed.proxies;
+      const existing=this.subscriptions.find(s=>s.source==='android-public'&&s.android?.id===id||s.url?.split('#')[0]===source.url.split('#')[0]);
+      const result=await this.storeImport(JSON.stringify({proxies}),source.name,source.url,existing,'android-public',{id,fragments});result.warnings.push(...parsed.warnings,...downloaded.warnings);return result;
+    }finally{this.busy=false;this.publish();}
   }
   async refreshSubscription(id){
-    this.requireIdle();const s=this.subscriptions.find(s=>s.id===id);if(!s)throw new Error('Subscription not found');if(s.source==='official-windows')return this.importOfficialServers();if(s.source==='offline-transfer')throw new Error('برای به‌روزرسانی، بستهٔ انتقال جدیدی از ویندوز وارد کنید.');if(!s.url)throw new Error('This subscription was imported from text and has no refresh URL');
-    this.busy=true;try{this.log('Refreshing subscription over HTTPS…');const text=await this.fetchText(s.url);return await this.storeImport(text,s.name,s.url,s);}finally{this.busy=false;}
+    this.requireIdle();const s=this.subscriptions.find(s=>s.id===id);if(!s)throw new Error('Subscription not found');if(s.source==='official-windows')return this.importOfficialServers();if(s.source==='offline-transfer')throw new Error('برای به‌روزرسانی، بستهٔ انتقال جدیدی از ویندوز وارد کنید.');if(s.source==='android-public')return this.importAndroidSource(s.android.id,{fragments:s.android.fragments});if(!s.url)throw new Error('This subscription was imported from text and has no refresh URL');
+    this.busy=true;try{this.log('Refreshing subscription over HTTPS…');const downloaded=await downloadSubscription(s.url,this.fetchText);const result=await this.storeImport(downloaded.text,s.name,s.url,s);result.warnings.push(...downloaded.warnings);return result;}finally{this.busy=false;}
   }
   async removeSubscription(id){this.requireIdle();if(typeof id!=='string')throw new Error('Invalid subscription id');const index=this.subscriptions.findIndex(s=>s.id===id);if(index<0)throw new Error('Subscription not found');this.subscriptions.splice(index,1);if(!this.proxyList().some(p=>p.name===this.selectedServer))this.selectedServer=this.proxyList()[0]?.name||null;this.busy=true;try{await this.persist();this.publish();return this.getState();}finally{this.busy=false;}}
   async selectServer(name){
@@ -280,7 +295,7 @@ class Service{
   async runStart({testOnly=false,testServerName}={}){
     if(this.status==='cleanup-required')throw new Error('ابتدا قطع اتصال IKEv2 سیستم را دوباره امتحان کنید.');
     if(this.busy)throw new Error('Connection operation in progress');if(this.status==='connected')return this.getState();if(!this.proxyList().length)throw new Error('Import a subscription or server first');
-    if(this.settings.fragmentsEnabled&&!this.fragmentsSupported)throw new Error('The public Mihomo core does not implement this APK’s custom fragments. Activate fragments only with a verified compatible custom core');
+    if((this.settings.fragmentsEnabled||this.proxyList().some(p=>p.fragments?.length))&&!this.fragmentsSupported)throw new Error('The public Mihomo core does not implement this APK’s custom fragments. Activate fragments only with a verified compatible custom core');
     if(this.settings.routingMode==='subscription')throw new Error('Subscription rules and groups are not reconstructed yet; select Iran or global routing');
     if(this.proxyList().some(p=>p.type==='openvpn'&&p['verify-x509-name'])&&!this.openvpnIdentitySupported)throw new Error('برای این پروفایل، هستهٔ جدید با بررسی نام گواهی لازم است.');
     this.busy=true;this.status='connecting';this.error=null;this.publish();
