@@ -38,12 +38,12 @@ function fetchSubscription(url,redirects=0){
 }
 async function checkPort(port){return new Promise((resolve,reject)=>{const s=net.createServer();s.unref();s.once('error',()=>reject(new Error(`Local port ${port} is already in use`)));s.listen(port,'127.0.0.1',()=>s.close(resolve));});}
 class Service{
-  constructor({dataDir,corePath,emit=()=>{},spawnProcess=spawn,fetchText=fetchSubscription,fragmentsSupported=false,officialLicense=new OfficialLicense(),delayUrl,openvpnIdentitySupported=false,windscribeRuntime}={}){
+  constructor({dataDir,corePath,emit=()=>{},spawnProcess=spawn,fetchText=fetchSubscription,fragmentsSupported=false,officialLicense=new OfficialLicense(),delayUrl,openvpnIdentitySupported=false,windscribeRuntime,tunPermissions}={}){
     if(!dataDir)throw new Error('dataDir is required');
     this.dataDir=dataDir;this.file=path.join(dataDir,'state.json');this.corePath=corePath||process.env.AZADNET_CORE_PATH||path.join(process.resourcesPath||path.join(__dirname,'..','..','resources'),'core',process.platform==='win32'?'mihomo.exe':'mihomo');this.emit=emit;this.spawnProcess=spawnProcess;this.fetchText=fetchText;this.fragmentsSupported=fragmentsSupported===true;this.shuttingDown=false;this.startPromise=null;this.validationProcess=null;
     this.settings={...structuredClone(DEFAULT_SETTINGS),lanPassword:crypto.randomBytes(12).toString('base64url')};this.subscriptions=[];this.selectedServer=null;this.status='disconnected';this.coreVersion=null;this.error=null;this.logs=[];this.process=null;this.controller=null;this.secret='';this.delays=new Map();this.busy=false;this.testing=false;this.speedTesting=false;this.speedTestAbort=null;
     this.officialLicense=officialLicense;this.officialLicenseStatus=null;this.licenseTimer=null;this.checkingLicense=false;
-    this.offlineTransfer=new OfflineTransfer({dataDir});this.offlineLicenseStatus=null;this.activeTun=false;this.delayUrl=delayUrl;
+    this.offlineTransfer=new OfflineTransfer({dataDir});this.offlineLicenseStatus=null;this.activeTun=false;this.delayUrl=delayUrl;this.tunPermissions=tunPermissions;
     this.openvpnIdentitySupported=openvpnIdentitySupported;this.nativeVpn=false;this.transportTimer=null;this.checkingTransport=false;
     this.windscribe=windscribeRuntime||new WindscribeRuntime({dataDir,corePath:this.corePath,log:line=>this.log(line),onFailure:error=>this.transportFailed(error)});
   }
@@ -282,6 +282,7 @@ class Service{
     try{
       const selectedProfile=this.proxyList().find(p=>p.name===(testServerName||this.selectedServer))||this.proxyList()[0];
       await this.requireOfficialLicense(selectedProfile.name);
+      if(!testOnly&&this.settings.tun&&selectedProfile.type!=='ikev2')await this.tunPermissions?.ensure();
       await fs.access(this.corePath);await checkPort(this.settings.mixedPort);await checkPort(this.settings.controllerPort);
       const transport=await this.windscribe.prepare(selectedProfile,this.proxyList(),{testOnly});
       this.nativeVpn=transport.nativeVpn;

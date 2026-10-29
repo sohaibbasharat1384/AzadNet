@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+if [ "${1:-}" = configure ]; then
+  # dpkg replaces the inode during upgrades, so restore its capabilities here.
+  # A host without a usable TUN device may still use local proxy mode.
+  if ! /opt/azadnet/enable-tun.sh; then
+    echo "AzadNet: TUN setup was unavailable; retry enable-tun.sh after enabling TUN on the host." >&2
+  fi
+fi

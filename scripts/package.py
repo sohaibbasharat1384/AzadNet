@@ -69,32 +69,7 @@ with zipfile.ZipFile(linuxzip) as z:
 (linux/'electron').rename(linux/'azadnet')
 app_contents(linux,True)
 (linux/'run-azadnet.sh').write_text('#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./azadnet "$@"\n',encoding='utf8',newline='\n')
-(linux/'enable-tun.sh').write_text('''#!/bin/sh
-set -eu
-if [ "$(id -u)" -ne 0 ]; then
-  echo "Run: sudo /opt/azadnet/enable-tun.sh" >&2
-  exit 1
-fi
-core=/opt/azadnet/resources/core/mihomo
-if [ ! -f "$core" ] || [ -L "$core" ]; then
-  echo "Install the AzadNet .deb package first." >&2
-  exit 1
-fi
-if ! command -v setcap >/dev/null 2>&1; then
-  echo "Install libcap2-bin, then retry." >&2
-  exit 1
-fi
-if [ ! -c /dev/net/tun ]; then
-  modprobe tun
-fi
-if [ ! -c /dev/net/tun ]; then
-  echo "/dev/net/tun is unavailable; TUN must be enabled on the host." >&2
-  exit 1
-fi
-setcap cap_net_admin,cap_net_raw+ep "$core"
-getcap "$core"
-echo "TUN permissions enabled. Run AzadNet normally, without sudo."
-''',encoding='utf8',newline='\n')
+(linux/'enable-tun.sh').write_text((ROOT/'scripts/linux/enable-tun.sh').read_text(),encoding='utf8',newline='\n')
 desktop='[Desktop Entry]\nName=AzadNet\nName[fa]=آزادنت\nComment=Persian desktop proxy and VPN client\nExec=/opt/azadnet/azadnet\nIcon=/opt/azadnet/resources/app/desktop/icon.svg\nType=Application\nCategories=Network;\nTerminal=false\n'
 (linux/'azadnet.desktop').write_text(desktop,encoding='utf8',newline='\n')
 
@@ -122,7 +97,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: AzadNet local build
-Depends: python3, python3-dbus, network-manager, network-manager-strongswan, libcharon-extra-plugins, libcap2-bin, libgtk-3-0, libnss3, libxss1, libxtst6, libatspi2.0-0, libdrm2, libgbm1, libasound2t64 | libasound2, libx11-xcb1, libcups2t64 | libcups2
+Depends: python3, python3-dbus, network-manager, network-manager-strongswan, libcharon-extra-plugins, libcap2-bin, pkexec, kmod, libgtk-3-0, libnss3, libxss1, libxtst6, libatspi2.0-0, libdrm2, libgbm1, libasound2t64 | libasound2, libx11-xcb1, libcups2t64 | libcups2
 Description: Independent Persian desktop proxy client
  Reconstructed from observed InternetAzad369 Android behavior.
  Includes Mihomo and an Electron interface. TUN needs network privileges.
@@ -130,10 +105,12 @@ Description: Independent Persian desktop proxy client
 ctrl=io.BytesIO()
 with tarfile.open(fileobj=ctrl,mode='w:gz') as t:
     b=control.encode();i=tarfile.TarInfo('./control');i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))
+    b=(ROOT/'scripts/linux/postinst').read_text().replace('\r\n','\n').encode();i=tarfile.TarInfo('./postinst');i.size=len(b);i.mode=0o755;t.addfile(i,io.BytesIO(b))
 datafile=DIST/'.deb-data.tar.gz'
 with tarfile.open(datafile,'w:gz',compresslevel=6) as t:
     for f in [linux,*sorted(linux.rglob('*'))]:add_file(t,f,'./opt/azadnet'+('/'+f.relative_to(linux).as_posix() if f!=linux else ''))
     b=desktop.encode();i=tarfile.TarInfo('./usr/share/applications/azadnet.desktop');i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))
+    b=b'tun\n';i=tarfile.TarInfo('./usr/lib/modules-load.d/azadnet-tun.conf');i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))
 deb=DIST/f'azadnet_{VERSION}_amd64.deb'
 with deb.open('wb') as f:
     f.write(b'!<arch>\n')

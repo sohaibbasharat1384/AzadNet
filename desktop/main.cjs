@@ -6,6 +6,7 @@ const { Service } = require('./lib/service.cjs');
 const {PROTOCOLS}=require('./lib/windscribe-import.cjs');
 const {WindscribeAccount}=require('./lib/windscribe-account.cjs');
 const {WindscribeProvider}=require('./lib/windscribe-provider.cjs');
+const {TunPermissions}=require('./lib/tun-permissions.cjs');
 let window, service, windscribeAccount, windscribeProvider, quitting = false;
 if(process.env.AZADNET_DATA_DIR) app.setPath('userData',path.resolve(process.env.AZADNET_DATA_DIR));
 const hasLock=app.requestSingleInstanceLock();
@@ -32,7 +33,7 @@ if(hasLock) app.whenReady().then(async () => {
     fragmentsSupported=identity.supportsFragments===true && identity.sha256===digest;
     openvpnIdentitySupported=identity.supportsOpenVPNIdentity===true && identity.sha256===digest;
   } catch {}
-  service = new Service({ dataDir:path.join(app.getPath('userData'),'profiles'),corePath,fragmentsSupported,openvpnIdentitySupported,emit:(event,payload) => {
+  service = new Service({ dataDir:path.join(app.getPath('userData'),'profiles'),corePath,fragmentsSupported,openvpnIdentitySupported,tunPermissions:new TunPermissions({corePath}),emit:(event,payload) => {
     if (window && !window.isDestroyed()) window.webContents.send('azadnet-event',event,payload);
   }});
   await service.init();

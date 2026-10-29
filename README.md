@@ -287,15 +287,22 @@ with **Run as administrator**. An optional administrator launcher is generated
 in Windows packages. The app verifies actual TUN startup and selected-server
 HTTPS response before reporting a successful connection.
 
-For Ubuntu TUN, install the generated `.deb`, run the following once after
-installation or a core update, then launch the desktop application without sudo:
+For Ubuntu TUN, install the generated `.deb`. Installation grants persistent
+`cap_net_admin,cap_net_raw` capabilities only to the root-owned Mihomo binary.
+The package restores these capabilities after every upgrade and loads the TUN
+module at boot. Run the Electron interface as your normal user.
+
+If initial setup was unavailable, the first TUN connection opens one system
+administrator authentication dialog for the fixed `enable-tun.sh` helper.
+Later connections check the actual file capabilities without prompting.
+No administrator password is stored. A manual repair command remains available:
 
 ```sh
 sudo /opt/azadnet/enable-tun.sh
 ```
 
-The helper checks `/dev/net/tun` and grants network capabilities to the installed
-core. The package depends on `libcap2-bin`; the Electron UI does not run as root.
+Portable builds need the installed DEB for this persistent TUN setup. Hosts
+without a usable `/dev/net/tun` or file-capability support show a setup error.
 
 ## Validation and limits
 
