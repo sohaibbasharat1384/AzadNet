@@ -278,7 +278,7 @@ class Service{
     }
     this.selectedServer=name;await this.persist();this.publish();return this.getState();
   }
-  probeTimeout(name){const p=this.proxyList().find(x=>x.name===name);return p?.type==='openvpn'?30000:p?.type==='wireguard'?10000:p?.type==='ikev2'?6000:3000;}
+  probeTimeout(name){const p=this.proxyList().find(x=>x.name===name),base=p?.type==='openvpn'?30000:p?.type==='wireguard'?10000:p?.type==='ikev2'?6000:3000;return p?.fragments?.length||this.settings.fragmentsEnabled?Math.max(base,15000):base;}
   spawnCore(args){return this.spawnProcess(this.corePath,args,{cwd:this.dataDir,windowsHide:true,stdio:['ignore','pipe','pipe'],shell:false});}
   capture(child){for(const stream of [child.stdout,child.stderr]){if(!stream)continue;let pending='';stream.on('data',chunk=>{pending+=chunk.toString();const lines=pending.split(/\r?\n/);pending=lines.pop().slice(-4000);for(const line of lines)this.log(line);});stream.on('end',()=>{if(pending)this.log(pending);});}}
   async testConfig(file){return new Promise((resolve,reject)=>{
