@@ -108,6 +108,7 @@ if(hasLock) app.whenReady().then(async () => {
         case 'regenerateSharing': return await service.updateSharing({}, {regeneratePassword:true});
         case 'copySharing': clipboard.writeText(service.getSharingText());return true;
         case 'importText': return await service.importText(...args);
+        case 'androidImport': return await service.importAndroidSource(args[0],args[1]);
         case 'importUrl': return await service.importUrl(...args);
         case 'refresh': return await service.refreshSubscription(args[0]);
         case 'remove': return await service.removeSubscription(args[0]);
