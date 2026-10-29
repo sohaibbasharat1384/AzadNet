@@ -328,3 +328,23 @@ See [CHANGELOG.fa.md](CHANGELOG.fa.md) for the stages.
 
 GPL-3.0; third-party components retain their own licenses. See [LICENSE](LICENSE)
 and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+
+## Server diagnostics (local update after 0.3.5)
+
+Server sweeps run a separate, temporary Mihomo process with five loopback-only
+worker listeners. TUN, LAN sharing, the saved proxy/DNS ports and remote rule
+providers are disabled for this process. Tests never establish a new system VPN
+or switch an existing connection. Connect/select controls stay locked until the
+sweep finishes. A responding fallback is selected only for a later explicit
+connection when the app is disconnected.
+
+The table shows HTTPS response latency (not ICMP), country, city and a local SVG
+flag. Location is looked up from the actual exit IP using verified HTTPS to
+`ipwho.is` through each tested server; it never falls back to locating the user's
+direct connection. The service sees the server's exit IP, not VPN credentials.
+City geolocation is approximate. Location failures or API quotas show unknown
+location while preserving successful latency. IKEv2, Stealth and WStunnel are
+skipped by bulk tests because they require their separate connection runtime.
+Diagnostic configuration directories are private, removed after tests and
+cleaned on the next launch after an interrupted run.

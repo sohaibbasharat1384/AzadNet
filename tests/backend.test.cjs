@@ -65,18 +65,18 @@ test('service owns process lifecycle and authenticates readiness before reportin
   try{
     const cp=await freePort(),mp=await freePort();
     const spawnProcess=(_exe,args)=>{
-      const p=new EventEmitter();p.stdout=new PassThrough();p.stderr=new PassThrough();p.exitCode=null;
-      p.kill=()=>{killed++;if(server)server.close();p.exitCode=0;setImmediate(()=>p.emit('exit',0,null));return true;};
+      let childServer;const p=new EventEmitter();p.stdout=new PassThrough();p.stderr=new PassThrough();p.exitCode=null;
+      p.kill=()=>{killed++;childServer?.close();p.exitCode=0;setImmediate(()=>p.emit('exit',0,null));return true;};
       if(args.includes('-t'))setImmediate(()=>{p.exitCode=0;p.emit('exit',0,null);});else{
-        live=p;setImmediate(async()=>{const cfg=parse(await fs.readFile(path.join(dir,'runtime.yaml'),'utf8'));server=http.createServer((req,res)=>{
+        live=p;setImmediate(async()=>{const cfg=parse(await fs.readFile(args[args.indexOf('-f')+1],'utf8'));childServer=server=http.createServer((req,res)=>{
           if(req.headers.authorization!==`Bearer ${cfg.secret}`){res.writeHead(403);res.end();return;}
           if(req.url==='/version'){versionReads++;res.end('{"version":"vtest"}');}
           else if(req.url==='/connections')res.end('{"uploadTotal":4,"downloadTotal":9,"connections":[]}');
           else if(req.url.includes('/delay?'))res.end('{"delay":8}');else{res.writeHead(204);res.end();}
-        });server.listen(cp,'127.0.0.1');});
+        });server.listen(Number(cfg['external-controller'].split(':').at(-1)),'127.0.0.1');});
       }return p;
     };
-    const svc=new Service({dataDir:dir,corePath:process.execPath,spawnProcess});await svc.init();await svc.saveSettings({controllerPort:cp,mixedPort:mp});await svc.importText(VLESS,'Live');await svc.start();assert.equal(svc.status,'connected');assert.equal(svc.coreVersion,'vtest');assert.ok(versionReads>0);assert.deepEqual(await svc.traffic(),{upload:4,download:9,connections:0});await assert.rejects(svc.saveSettings({tun:true}),/Disconnect/);await svc.testServers();assert.equal(svc.getState().servers[0].delay,8);await svc.stop();assert.equal(svc.status,'disconnected');assert.equal(svc.process,null);assert.equal(killed,1);assert.equal(live.exitCode,0);
+    const svc=new Service({dataDir:dir,corePath:process.execPath,spawnProcess,locate:async()=>{throw Error('fixture');}});await svc.init();await svc.saveSettings({controllerPort:cp,mixedPort:mp});await svc.importText(VLESS,'Live');await svc.start();assert.equal(svc.status,'connected');assert.equal(svc.coreVersion,'vtest');assert.ok(versionReads>0);assert.deepEqual(await svc.traffic(),{upload:4,download:9,connections:0});await assert.rejects(svc.saveSettings({tun:true}),/Disconnect/);await svc.testServers();assert.equal(svc.getState().servers[0].delay,8);await svc.stop();assert.equal(svc.status,'disconnected');assert.equal(svc.process,null);assert.equal(killed,2);assert.equal(live.exitCode,0);
   }finally{if(server?.listening)await new Promise(r=>server.close(r));await fs.rm(dir,{recursive:true,force:true});}
 });
 test('subscription refresh preserves ID and selected endpoint names and locks concurrent changes',async()=>{

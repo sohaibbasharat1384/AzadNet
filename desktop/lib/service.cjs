@@ -10,6 +10,7 @@ const {parseSubscription,MAX_TEXT,validateProxy}=require('./subscriptions.cjs');
 const {DEFAULT_SETTINGS,validateSettings,generateConfig}=require('./config.cjs');
 const {Controller}=require('./controller.cjs');
 const {downloadSpeed}=require('./diagnostics.cjs');
+const {locateServer}=require('./server-location.cjs');
 const {sharingInfo,sharingText}=require('./sharing.cjs');
 const {OfficialLicense}=require('./official-license.cjs');
 const {OfflineTransfer}=require('./offline-transfer.cjs');
@@ -38,17 +39,21 @@ function fetchSubscription(url,redirects=0){
 }
 async function checkPort(port){return new Promise((resolve,reject)=>{const s=net.createServer();s.unref();s.once('error',()=>reject(new Error(`Local port ${port} is already in use`)));s.listen(port,'127.0.0.1',()=>s.close(resolve));});}
 class Service{
-  constructor({dataDir,corePath,emit=()=>{},spawnProcess=spawn,fetchText=fetchSubscription,fragmentsSupported=false,officialLicense=new OfficialLicense(),delayUrl,openvpnIdentitySupported=false,windscribeRuntime,tunPermissions}={}){
+  constructor({dataDir,corePath,emit=()=>{},spawnProcess=spawn,fetchText=fetchSubscription,fragmentsSupported=false,officialLicense=new OfficialLicense(),delayUrl,openvpnIdentitySupported=false,windscribeRuntime,tunPermissions,locate=locateServer}={}){
     if(!dataDir)throw new Error('dataDir is required');
     this.dataDir=dataDir;this.file=path.join(dataDir,'state.json');this.corePath=corePath||process.env.AZADNET_CORE_PATH||path.join(process.resourcesPath||path.join(__dirname,'..','..','resources'),'core',process.platform==='win32'?'mihomo.exe':'mihomo');this.emit=emit;this.spawnProcess=spawnProcess;this.fetchText=fetchText;this.fragmentsSupported=fragmentsSupported===true;this.shuttingDown=false;this.startPromise=null;this.validationProcess=null;
     this.settings={...structuredClone(DEFAULT_SETTINGS),lanPassword:crypto.randomBytes(12).toString('base64url')};this.subscriptions=[];this.selectedServer=null;this.status='disconnected';this.coreVersion=null;this.error=null;this.logs=[];this.process=null;this.controller=null;this.secret='';this.delays=new Map();this.busy=false;this.testing=false;this.speedTesting=false;this.speedTestAbort=null;
     this.officialLicense=officialLicense;this.officialLicenseStatus=null;this.licenseTimer=null;this.checkingLicense=false;
-    this.offlineTransfer=new OfflineTransfer({dataDir});this.offlineLicenseStatus=null;this.activeTun=false;this.delayUrl=delayUrl;this.tunPermissions=tunPermissions;
+    this.offlineTransfer=new OfflineTransfer({dataDir});this.offlineLicenseStatus=null;this.activeTun=false;this.delayUrl=delayUrl;this.tunPermissions=tunPermissions;this.locateServer=locate;this.locations=new Map();this.probe=null;this.probeAbort=null;
     this.openvpnIdentitySupported=openvpnIdentitySupported;this.nativeVpn=false;this.transportTimer=null;this.checkingTransport=false;
     this.windscribe=windscribeRuntime||new WindscribeRuntime({dataDir,corePath:this.corePath,log:line=>this.log(line),onFailure:error=>this.transportFailed(error)});
   }
   async init(){
     await fs.mkdir(this.dataDir,{recursive:true,mode:0o700});
+    // Retire private diagnostic configurations left by an interrupted process.
+    for(const entry of await fs.readdir(this.dataDir,{withFileTypes:true}))if(entry.isDirectory()&&/^probe-[A-Za-z0-9]{6}$/.test(entry.name)){
+      const directory=path.resolve(this.dataDir,entry.name);if(!directory.startsWith(path.resolve(this.dataDir)+path.sep))throw Error('Invalid probe cleanup path');await fs.rm(directory,{recursive:true,force:true});
+    }
     // A generated core configuration is never a persistent account store.
     await fs.rm(path.join(this.dataDir,'runtime.yaml'),{force:true});
     try{
@@ -174,7 +179,7 @@ class Service{
       await this.terminate();this.status='disconnected';this.error='اعتبار اشتراک یا بستهٔ آفلاین تأیید نشد؛ اتصال آن قطع شد.';this.log(this.error);this.publish();
     }finally{this.checkingLicense=false;}
   }
-  getState(){return {settings:structuredClone(this.settings),subscriptions:this.subscriptions.map(s=>({id:s.id,name:s.name,source:s.source,protocol:s.protocol,url:s.url?new URL(s.url).origin:undefined,count:s.proxies.length,updatedAt:s.updatedAt})),servers:this.subscriptions.flatMap(s=>s.proxies.map(p=>({name:p.name,type:p.type,server:p.server,port:p.port,protocol:protocolOf(p)||p.type,source:s.source,subscriptionId:s.id,delay:this.delays.get(p.name)??null}))),selectedServer:this.selectedServer,status:this.status,activeTun:this.activeTun,nativeVpn:this.nativeVpn,coreVersion:this.coreVersion,error:this.error,testing:this.testing,speedTesting:this.speedTesting,officialLicense:this.officialLicenseStatus,offlineLicense:this.offlineLicenseStatus,capabilities:{fragmentsSupported:this.fragmentsSupported,openvpnIdentitySupported:this.openvpnIdentitySupported,platform:process.platform}};}
+  getState(){return {settings:structuredClone(this.settings),subscriptions:this.subscriptions.map(s=>({id:s.id,name:s.name,source:s.source,protocol:s.protocol,url:s.url?new URL(s.url).origin:undefined,count:s.proxies.length,updatedAt:s.updatedAt})),servers:this.subscriptions.flatMap(s=>s.proxies.map(p=>({name:p.name,type:p.type,server:p.server,port:p.port,protocol:protocolOf(p)||p.type,source:s.source,subscriptionId:s.id,delay:this.delays.get(p.name)??null,location:this.locations.get(fingerprint(p))??null}))),selectedServer:this.selectedServer,status:this.status,activeTun:this.activeTun,nativeVpn:this.nativeVpn,coreVersion:this.coreVersion,error:this.error,testing:this.testing,speedTesting:this.speedTesting,officialLicense:this.officialLicenseStatus,offlineLicense:this.offlineLicenseStatus,capabilities:{fragmentsSupported:this.fragmentsSupported,openvpnIdentitySupported:this.openvpnIdentitySupported,platform:process.platform}};}
   publish(){this.emit('state',this.getState());}
   log(line){
     let text=String(line).replace(/\u001b\[[0-9;]*m/g,'').replace(/[\x00-\x08\x0b-\x1f]/g,'').trim().slice(0,2000);if(!text)return;
@@ -269,7 +274,7 @@ class Service{
   });}
   async start({testOnly=false,testServerName}={}){
     if(this.shuttingDown)throw new Error('Application is shutting down');
-    if(this.startPromise)throw new Error('Connection operation in progress');
+    if(this.startPromise||this.testing&&!testOnly)throw new Error('Connection operation in progress');
     this.startPromise=this.runStart({testOnly,testServerName});try{return await this.startPromise;}finally{this.startPromise=null;}
   }
   async runStart({testOnly=false,testServerName}={}){
@@ -294,6 +299,16 @@ class Service{
       // cannot be enabled. Never change system routes just to test servers.
       const file=path.join(this.dataDir,'runtime.yaml'),config=generateConfig(testOnly||this.nativeVpn?{...this.settings,tun:false}:this.settings,transport.proxies,this.secret,selected,{geoipAvailable,fragmentsSupported:this.fragmentsSupported});
       if(config.tun&&transport.routeExcludes.length)config.tun['route-exclude-address']=transport.routeExcludes;
+      if(testOnly){
+        // Dedicated diagnostic process: no TUN, LAN, shared proxy/DNS ports,
+        // remote rule providers or subscription routes, even with those saved.
+        config['mixed-port']=0;config['allow-lan']=false;config['bind-address']='127.0.0.1';config.mode='rule';
+        delete config.tun;delete config.authentication;delete config['rule-providers'];delete config['geodata-mode'];
+        config.dns.enable=false;delete config.dns.listen;config.rules=['MATCH,REJECT'];
+        const names=config.proxies.map(p=>p.name);
+        config['proxy-groups']=this.probeRoutes.map(r=>({name:r.group,type:'select',proxies:names}));
+        config.listeners=this.probeRoutes.map(r=>({name:r.group,type:'mixed',listen:'127.0.0.1',port:r.port,proxy:r.group}));
+      }
       await fs.writeFile(file,stringify(config),{mode:0o600});if(this.shuttingDown)throw new Error('Connection cancelled');await this.testConfig(file);if(this.shuttingDown)throw new Error('Connection cancelled');
       const child=this.spawnCore(['-d',this.dataDir,'-f',file]);this.process=child;this.capture(child);
       let failure;child.once('error',()=>{failure=new Error('Could not launch Mihomo core');});child.once('exit',(code,signal)=>{failure=new Error(`Core exited (${signal||code})`);if(this.process===child){this.process=null;this.activeTun=false;if(this.status==='connected')void this.transportFailed(failure);}});
@@ -311,13 +326,13 @@ class Service{
         }
         this.activeTun=true;
       }
-      await this.controller.select(selected,this.settings.mode==='global'?'GLOBAL':'AZADNET');
+      if(!testOnly)await this.controller.select(selected,this.settings.mode==='global'?'GLOBAL':'AZADNET');
       if(!testOnly){
         try{const result=await this.controller.delay(selected,{timeout:this.probeTimeout(selected)});if(!Number.isFinite(result?.delay)||result.delay<=0)throw new Error('No response');this.delays.set(selected,result.delay);}
         catch{this.delays.set(selected,-1);throw new Error('سرور انتخاب‌شده پاسخ نداد. «سنجش و انتخاب سرور پاسخ‌گو» را بزنید و پس از پایان دوباره متصل شوید.');}
       }
       if(this.shuttingDown)throw new Error('Connection cancelled');if(failure)throw failure;if(this.windscribe.failure)throw this.windscribe.failure;
-      this.coreVersion=version.version;this.status='connected';if(!testOnly){this.startLicenseMonitor();this.startAccountExpiryMonitor();}this.startTransportMonitor();this.log(`Mihomo ${this.coreVersion} ready. Proxy: 127.0.0.1:${this.settings.mixedPort}; TUN: ${this.activeTun?'active':'off'}; native IKEv2: ${this.nativeVpn?'active':'off'}`);
+      this.coreVersion=version.version;this.status=testOnly?'testing':'connected';if(!testOnly){this.startLicenseMonitor();this.startAccountExpiryMonitor();this.startTransportMonitor();}this.log(testOnly?'Diagnostic core ready; TUN off; loopback listeners only.':`Mihomo ${this.coreVersion} ready. Proxy: 127.0.0.1:${this.settings.mixedPort}; TUN: ${this.activeTun?'active':'off'}; native IKEv2: ${this.nativeVpn?'active':'off'}`);
     }catch(e){let cleanupFailed=false;try{await this.terminate();}catch{cleanupFailed=true;}this.status=cleanupFailed?'cleanup-required':'disconnected';this.error=(e.code==='ENOENT'?'Mihomo core was not found':e.message)+(cleanupFailed?'؛ قطع اتصال IKEv2 سیستم تأیید نشد.':'');this.log(this.error);throw new Error(this.error);}
     finally{this.busy=false;this.publish();}
     return this.getState();
@@ -328,34 +343,51 @@ class Service{
     if(this.subscriptions.some(s=>s.source==='windscribe-account'))await fs.rm(path.join(this.dataDir,'runtime.yaml'),{force:true});
   }
   async stop(){if(this.busy)throw new Error('Connection operation in progress');this.speedTestAbort?.abort();this.busy=true;this.status='disconnecting';this.publish();try{await this.terminate();this.status='disconnected';this.error=null;this.log('Disconnected');}catch(error){this.status='cleanup-required';this.error='قطع اتصال IKEv2 سیستم تأیید نشد؛ دوباره قطع اتصال را بزنید یا VPN سیستم را بررسی کنید.';this.log(this.error);throw new Error(this.error);}finally{this.busy=false;this.publish();}return this.getState();}
-  async shutdown(){this.shuttingDown=true;this.speedTestAbort?.abort();if(this.validationProcess){try{this.validationProcess.kill();}catch{}}try{await this.terminate();}catch{}if(this.startPromise){try{await this.startPromise;}catch{}}try{await this.terminate();this.status='disconnected';}catch(error){this.status='cleanup-required';throw error;}finally{this.busy=false;this.publish();}}
+  async shutdown(){this.shuttingDown=true;this.speedTestAbort?.abort();this.probeAbort?.abort();await this.probe?.shutdown();if(this.validationProcess){try{this.validationProcess.kill();}catch{}}try{await this.terminate();}catch{}if(this.startPromise){try{await this.startPromise;}catch{}}try{await this.terminate();this.status='disconnected';}catch(error){this.status='cleanup-required';throw error;}finally{this.busy=false;this.publish();}}
   async traffic(){if(this.status!=='connected'||!this.controller)return {upload:0,download:0,connections:0};const result=await this.controller.traffic();this.emit('traffic',result);return result;}
   async testServers({source}={}){
     if(this.status==='cleanup-required')throw new Error('ابتدا قطع اتصال IKEv2 سیستم را دوباره امتحان کنید.');
     if(this.speedTesting)throw new Error('Wait for the speed test to finish before testing servers');
-    const subscriptions=source?this.subscriptions.filter(s=>s.source===source):this.subscriptions;
-    if(subscriptions.some(s=>s.source==='official-windows')&&!(await this.checkOfficialLicense()).active)throw new Error('برای آزمون سرورهای نسخهٔ رسمی، لایسنس آن باید فعال باشد.');
-    if(subscriptions.some(s=>s.source==='offline-transfer')&&!(await this.checkOfflineLicense()).active)throw new Error('برای آزمون این سرورها، بستهٔ آفلاین باید معتبر باشد.');
     if(this.testing)throw new Error('Server tests already running');
-    const alreadyConnected=this.status==='connected',profiles=subscriptions.flatMap(s=>s.proxies);
-    const available=profiles.filter(p=>!isExternal(p)||(alreadyConnected&&p.name===this.selectedServer));
+    if(this.busy||this.shuttingDown)throw new Error('Connection operation in progress');
+    const subscriptions=source?this.subscriptions.filter(s=>s.source===source):this.subscriptions;
+    const profiles=subscriptions.flatMap(s=>s.proxies),available=profiles.filter(p=>!isExternal(p)&&p.type!=='direct');
     const skipped=profiles.length-available.length;
     if(!available.length)throw new Error('برای سنجش این پروتکل، ابتدا همان پروفایل را انتخاب و متصل کنید.');
-    this.testing=true;this.publish();
+    this.testing=true;this.probeAbort=new AbortController();this.publish();let directory;
     try{
-      if(!alreadyConnected)await this.start({testOnly:true,testServerName:available[0].name});
-      const names=available.map(p=>p.name);let cursor=0;const responding=[];
-      const worker=async()=>{while(cursor<names.length){const name=names[cursor++];if(!this.controller)break;try{const result=await this.controller.delay(name,{timeout:this.probeTimeout(name)});if(!Number.isFinite(result?.delay)||result.delay<=0)throw new Error('No response');this.delays.set(name,result.delay);responding.push({name,delay:result.delay});}catch{this.delays.set(name,-1);}this.publish();}};
-      await Promise.all(Array.from({length:Math.min(5,names.length)},worker));
-      if(this.shuttingDown)throw new Error('Connection cancelled');
+      if(subscriptions.some(s=>s.source==='official-windows')&&!(await this.checkOfficialLicense()).active)throw new Error('برای آزمون سرورهای نسخهٔ رسمی، لایسنس آن باید فعال باشد.');
+      if(subscriptions.some(s=>s.source==='offline-transfer')&&!(await this.checkOfflineLicense()).active)throw new Error('برای آزمون این سرورها، بستهٔ آفلاین باید معتبر باشد.');
+      directory=await fs.mkdtemp(path.join(this.dataDir,'probe-'));await fs.chmod(directory,0o700);
+      const ports=new Set([this.settings.mixedPort,this.settings.controllerPort]);
+      const allocate=async()=>{for(let n=0;n<50;n++){const server=net.createServer();const port=await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});if(port&&!ports.has(port)){ports.add(port);return port;}}throw Error('No probe port available');};
+      const probe=this.probe=new Service({dataDir:directory,corePath:this.corePath,spawnProcess:this.spawnProcess,fragmentsSupported:this.fragmentsSupported,openvpnIdentitySupported:this.openvpnIdentitySupported,delayUrl:this.delayUrl,emit:(event,payload)=>{if(event==='log')this.log(payload.message);}});
+      probe.settings={...structuredClone(this.settings),tun:false,allowLan:false,iranRemoteRules:false,mixedPort:await allocate(),controllerPort:await allocate()};
+      probe.probeRoutes=[];const names=new Set(available.map(p=>p.name));
+      for(let i=0;i<Math.min(5,available.length);i++){let group;do{group='probe-'+crypto.randomBytes(12).toString('hex');}while(names.has(group));names.add(group);probe.probeRoutes.push({group,port:await allocate()});}
+      probe.subscriptions=[{id:'probe',name:'Diagnostic profiles',proxies:available}];probe.selectedServer=available[0].name;
+      if(this.shuttingDown)throw Error('Connection cancelled');await probe.start({testOnly:true});
+      let cursor=0;const responding=[];
+      const worker=async route=>{while(cursor<available.length&&!this.shuttingDown){
+        const p=available[cursor++],key=fingerprint(p);this.locations.delete(key);
+        try{const result=await probe.controller.delay(p.name,{timeout:this.probeTimeout(p.name)});if(!Number.isFinite(result?.delay)||result.delay<=0)throw Error('No response');this.delays.set(p.name,result.delay);responding.push({name:p.name,delay:result.delay});}
+        catch(error){this.log('Diagnostic latency failed: '+error.message);this.delays.set(p.name,-1);this.publish();continue;}
+        this.publish();
+        try{await probe.controller.select(p.name,route.group);const location=await this.locateServer({proxyPort:route.port,signal:this.probeAbort.signal});if(!this.shuttingDown)this.locations.set(key,location);}
+        catch{/* Location service failure must not erase a successful latency. */}
+        this.publish();
+      }};
+      await Promise.all(probe.probeRoutes.map(worker));
+      if(this.shuttingDown)throw Error('Connection cancelled');
       if(!responding.length)throw new Error('هیچ سروری پاسخ نداد؛ تنظیمات و اعتبار اشتراک همان سرویس را بررسی کنید.');
-      const current=this.proxyList().find(p=>p.name===this.selectedServer);
-      if(!responding.some(p=>p.name===this.selectedServer)&&!(alreadyConnected&&isExternal(current))){
-        const best=responding.sort((a,b)=>a.delay-b.delay)[0];await this.requireOfficialLicense(best.name);
-        await this.controller.select(best.name,this.settings.mode==='global'?'GLOBAL':'AZADNET');this.selectedServer=best.name;await this.persist();this.log('Selected a responding server after the previous server failed its test.');
+      // Choose only for a future explicit connection; never switch a live VPN.
+      if(this.status==='disconnected'&&!responding.some(p=>p.name===this.selectedServer)){
+        this.selectedServer=responding.sort((a,b)=>a.delay-b.delay)[0].name;await this.persist();
       }
-      return {...this.getState(),testSummary:{tested:names.length,skipped,responding:responding.length,selectedResponsive:responding.some(p=>p.name===this.selectedServer)}};
-    }finally{if(!alreadyConnected&&this.status==='connected')await this.stop();this.testing=false;this.publish();}
+      return {...this.getState(),testSummary:{tested:available.length,skipped,responding:responding.length,located:available.filter(p=>this.locations.has(fingerprint(p))).length,selectedResponsive:responding.some(p=>p.name===this.selectedServer)}};
+    }finally{
+      this.probeAbort?.abort();try{await this.probe?.shutdown();}finally{this.probe=null;this.probeAbort=null;if(directory){if(!path.resolve(directory).startsWith(path.resolve(this.dataDir)+path.sep))throw Error('Invalid probe cleanup path');await fs.rm(directory,{recursive:true,force:true});}this.testing=false;this.publish();}
+    }
   }
   async speedTest({bytes=1048576}={}){
     if(this.shuttingDown||this.busy||this.testing||this.speedTesting)throw new Error('Another connection operation is in progress');
