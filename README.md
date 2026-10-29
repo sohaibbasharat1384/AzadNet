@@ -2,7 +2,7 @@
 
 Independent Persian desktop VPN/proxy client for Windows x64 and Ubuntu/Debian
 amd64. Built with Electron and a pinned, patched Mihomo core. Current application
-version: **0.3.7** (local fix for Debian package tar compatibility; published downloads below remain 0.2.1).
+version: **0.3.8** (local Android public server import and fragment readiness update; published downloads below remain 0.2.1).
 
 [راهنمای فارسی](README.fa.md) · [تاریخچهٔ مراحل](CHANGELOG.fa.md) ·
 [Runtime resources](resources/README.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
@@ -378,3 +378,25 @@ Actual installation still requires an Ubuntu check; the build host is Windows.
 Replace the failed package with `azadnet_0.3.7_amd64.deb` and run
 `sudo apt install ./azadnet_0.3.7_amd64.deb`. Do not purge the application or remove
 its profile directory to recover from this archive error.
+
+
+### Android public server sources (0.3.8)
+
+The Servers page can import the main/backup public sources verified in the
+user's installed Android 1.0.1 APK. The main URL is a subscription index; the
+loader resolves up to five bounded HTTPS GitHub sources instead of importing
+those URLs as HTTP proxy endpoints. Per-source Fragment follows Android preset
+1 by default and is retained on refresh, without changing global or Windscribe
+settings. Fragment connection probes allow at least 15 seconds.
+
+The 135-test suite passed, plus synthetic Electron import checks. Fourteen VLESS
+profiles from the current public backup source independently passed verified
+HTTPS downloads on Windows; a normal import/connect/download flow also passed
+after removing USB forwarding. Fresh source snapshots are not identical to the
+phone's older cache. Detailed target identity, REA evidence, test boundaries and
+Ubuntu/runtime limits: [Android 1.0.1 interoperability](docs/android-servers-101.md).
+
+Source retrieval requires access to GitHub. Where that is blocked, use file
+import with a locally transferred YAML snapshot. User profile snapshots and
+credentials are excluded from packages and public Git. This capability imports
+public VPN profiles and does not transfer the Android activation/license.
