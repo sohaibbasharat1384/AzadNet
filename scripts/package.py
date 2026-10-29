@@ -1,6 +1,7 @@
 """Local packaging from pinned, verified runtime downloads."""
 from pathlib import Path
 import hashlib,json,shutil,zipfile,tarfile,io,os,time,gzip,sys
+from package_archive import add_file, open_package_tar, validate_tar_headers
 
 ROOT=Path(__file__).resolve().parent.parent
 DIST=ROOT/'dist'
@@ -73,20 +74,8 @@ app_contents(linux,True)
 desktop='[Desktop Entry]\nName=AzadNet\nName[fa]=آزادنت\nComment=Persian desktop proxy and VPN client\nExec=/opt/azadnet/azadnet\nIcon=/opt/azadnet/resources/app/desktop/icon.svg\nType=Application\nCategories=Network;\nTerminal=false\n'
 (linux/'azadnet.desktop').write_text(desktop,encoding='utf8',newline='\n')
 
-def mode_for(name):
-    if name.endswith('chrome-sandbox'):return 0o4755
-    if Path(name).name in ('azadnet','mihomo','windscribe-tunnel','chrome_crashpad_handler','run-azadnet.sh','enable-tun.sh'):return 0o755
-    return 0o644
-def add_file(tar,file,arcname):
-    info=tar.gettarinfo(str(file),arcname)
-    info.uid=info.gid=0;info.uname=info.gname='root';info.mtime=0
-    info.mode=0o755 if file.is_dir() else mode_for(arcname)
-    if file.is_file():
-        with file.open('rb') as h:tar.addfile(info,h)
-    else:tar.addfile(info)
-
 portable=DIST/f'{linux.name}.tar.gz'
-with tarfile.open(portable,'w:gz',compresslevel=6) as t:
+with open_package_tar(portable,'w:gz',compresslevel=6) as t:
     add_file(t,linux,linux.name)
     for f in sorted(linux.rglob('*')):add_file(t,f,linux.name+'/'+f.relative_to(linux).as_posix())
 print(f'Linux portable: {portable}',flush=True)
@@ -103,14 +92,17 @@ Description: Independent Persian desktop proxy client
  Includes Mihomo and an Electron interface. TUN needs network privileges.
 '''
 ctrl=io.BytesIO()
-with tarfile.open(fileobj=ctrl,mode='w:gz') as t:
+with open_package_tar(fileobj=ctrl,mode='w:gz') as t:
     b=control.encode();i=tarfile.TarInfo('./control');i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))
     b=(ROOT/'scripts/linux/postinst').read_text().replace('\r\n','\n').encode();i=tarfile.TarInfo('./postinst');i.size=len(b);i.mode=0o755;t.addfile(i,io.BytesIO(b))
 datafile=DIST/'.deb-data.tar.gz'
-with tarfile.open(datafile,'w:gz',compresslevel=6) as t:
+with open_package_tar(datafile,'w:gz',compresslevel=6) as t:
     for f in [linux,*sorted(linux.rglob('*'))]:add_file(t,f,'./opt/azadnet'+('/'+f.relative_to(linux).as_posix() if f!=linux else ''))
     b=desktop.encode();i=tarfile.TarInfo('./usr/share/applications/azadnet.desktop');i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))
     b=b'tun\n';i=tarfile.TarInfo('./usr/lib/modules-load.d/azadnet-tun.conf');i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))
+validate_tar_headers(io.BytesIO(ctrl.getvalue()))
+with datafile.open('rb') as handle:validate_tar_headers(handle)
+
 deb=DIST/f'azadnet_{VERSION}_amd64.deb'
 with deb.open('wb') as f:
     f.write(b'!<arch>\n')
